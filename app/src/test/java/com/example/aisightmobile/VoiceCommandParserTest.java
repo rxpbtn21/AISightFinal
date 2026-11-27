@@ -82,6 +82,22 @@ public class VoiceCommandParserTest {
         assertEquals("off", say("eyesight wearable off").arg);
     }
 
+    @Test public void flashlight() {
+        assertEquals("on", say("eyesight flashlight on").arg);
+        assertEquals("off", say("eyesight flashlight off").arg);
+        assertEquals("on", say("eyesight flash on").arg);
+        assertEquals("off", say("eyesight flash off").arg);
+        assertEquals("toggle", say("eyesight torch").arg);
+        assertEquals(Type.FLASHLIGHT, say("eyesight torch").type);
+        // these contain "turn off" / "turn on", which would otherwise mean SHUTDOWN / START
+        assertEquals(Type.FLASHLIGHT, say("eyesight turn off flashlight").type);
+        assertEquals("off", say("eyesight turn off flashlight").arg);
+        assertEquals("on", say("eyesight turn on flashlight").arg);
+        assertEquals(Type.SHUTDOWN, say("eyesight turn off").type);          // unchanged
+        String json = VoiceCommandParser.grammarJson();
+        assertTrue(json.contains("\"flashlight\"") && json.contains("\"flash\"") && json.contains("\"torch\""));
+    }
+
     @Test public void recording() {
         assertEquals(10, say("eyesight record").n);
         assertEquals(5, say("eyesight record five seconds").n);

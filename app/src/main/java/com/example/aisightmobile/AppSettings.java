@@ -10,7 +10,8 @@ final class AppSettings {
     volatile String phraseMode = "advanced";   // "default" | "advanced" | "navigation"
     volatile int maxSpeak = 2;                 // 1..3
     volatile boolean filipino = false;
-    volatile String gender = "female";         // "female" | "male"
+    volatile String gender = "female";         // "female" | "male" (automatic choice)
+    volatile String voiceName = "";            // a specific installed voice chosen by the user; "" = automatic
     volatile String speed = "normal";          // "slow" | "normal" | "fast"
     volatile String volume = "normal";         // "low" | "normal" | "high"
     volatile float confidence = 0.45f;
@@ -28,6 +29,7 @@ final class AppSettings {
         maxSpeak = clamp(prefs.getInt("maxSpeak", maxSpeak), 1, 3);
         filipino = prefs.getBoolean("filipino", filipino);
         gender = prefs.getString("gender", gender);
+        voiceName = prefs.getString("voiceName", voiceName);
         speed = prefs.getString("speed", speed);
         volume = prefs.getString("volume", volume);
         confidence = Math.max(0.25f, Math.min(0.75f, prefs.getFloat("confidence", confidence)));
@@ -41,7 +43,7 @@ final class AppSettings {
     void save() {
         prefs.edit()
                 .putString("phraseMode", phraseMode).putInt("maxSpeak", maxSpeak).putBoolean("filipino", filipino)
-                .putString("gender", gender).putString("speed", speed).putString("volume", volume)
+                .putString("gender", gender).putString("voiceName", voiceName).putString("speed", speed).putString("volume", volume)
                 .putFloat("confidence", confidence).putBoolean("wearable", wearable).putBoolean("autoStart", autoStart)
                 .putBoolean("fallDetection", fallDetection).putBoolean("volumeKeys", volumeKeys)
                 .apply();

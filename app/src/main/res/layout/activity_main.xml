@@ -37,6 +37,18 @@
                 android:textColor="@color/text"
                 android:textSize="22sp"
                 android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/btn_flash"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="@drawable/bg_chip"
+                android:clickable="true"
+                android:contentDescription="@string/cd_flash"
+                android:focusable="true"
+                android:padding="12dp"
+                android:src="@drawable/ic_flash"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- status strip: tap a chip for details -->

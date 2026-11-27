@@ -7,8 +7,8 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -17,50 +17,31 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Speech output with two engines:
- * - Female: keeps the phone TTS behaviour used by the original AISight build.
- * - Male: prefers the bundled offline Piper neural model. If Piper fails at
- *   runtime, it falls back to an installed offline phone voice instead of silence.
- *
- * Routine announcements are dropped while speech is active. Priority speech
- * interrupts routine speech and queues behind other priority speech.
+ * Text-to-speech with TWO lanes, like the Pi build:
+ *   say()          routine announcements. If anything is already being said they are DROPPED (stale news is worse
+ *                  than none), and they never cut anything off.
+ *   sayPriority()  command confirmations, alerts, OCR results. Interrupts routine speech, but queues behind other
+ *                  priority speech so two alerts never cut each other off.
+ * The old code used QUEUE_FLUSH for both, so a routine "chair, 2 m" could cut a "Camera disconnected" mid-sentence.
  */
 final class SpeechOutput {
     interface Listener {
         void onReady(boolean ok);
+        /** The phone has no voice for the chosen language; speech falls back to English. */
         void onLanguageMissing(boolean filipino);
-        void onVoiceError(String message);
-    }
-
-    private static final class MaleRequest {
-        final String text;
-        final boolean priority;
-        final boolean filipino;
-        MaleRequest(String text, boolean priority, boolean filipino) {
-            this.text = text;
-            this.priority = priority;
-            this.filipino = filipino;
-        }
     }
 
     private final AppSettings settings;
     private final Listener listener;
-    private final PiperOfflineSpeaker piper;
     private TextToSpeech tts;
     private volatile boolean ready;
-    private volatile boolean phoneVoiceReady;
-    private volatile boolean malePiperFailed;
-    private volatile String voiceStatus = "Voice selection has not been checked yet.";
     private final AtomicInteger counter = new AtomicInteger();
+    /** utterance id -> {startedAt, isPriority} for everything queued or speaking */
     private final Map<String, long[]> live = new ConcurrentHashMap<>();
-    private final Object maleLock = new Object();
-    private final ArrayDeque<MaleRequest> malePending = new ArrayDeque<>();
-    private MaleRequest maleActive;
 
     SpeechOutput(Context context, AppSettings settings, Listener listener) {
         this.settings = settings;
         this.listener = listener;
-        this.piper = new PiperOfflineSpeaker(context.getApplicationContext());
         tts = new TextToSpeech(context.getApplicationContext(), status -> {
             ready = status == TextToSpeech.SUCCESS;
             if (ready) {
@@ -71,161 +52,102 @@ final class SpeechOutput {
                     @Override public void onStop(String id, boolean interrupted) { finish(id); }
                 });
                 configure();
-            } else {
-                voiceStatus = "The phone's TTS engine did not initialize. AISight's bundled male voice may still work.";
             }
-            listener.onReady(isReady());
+            listener.onReady(ready);
         });
     }
 
-    boolean isReady() {
-        if (isMale() && !malePiperFailed) return piper.isAvailable(settings.filipino);
-        return ready && phoneVoiceReady;
-    }
+    boolean isReady() { return ready; }
 
     /** Re-apply language / voice / speed after a setting changed. */
     void configure() {
-        stopMaleQueue();
-        live.clear();
-        malePiperFailed = false;
-        phoneVoiceReady = false;
-
-        if (isMale()) {
-            if (ready && tts != null) tts.stop();
-            if (piper.isAvailable(settings.filipino)) {
-                voiceStatus = settings.filipino
-                        ? "Bundled offline male Filipino/Tagalog neural voice selected. No internet required."
-                        : "Bundled offline male English neural voice selected. No internet required.";
-                return;
-            }
-
-            // Assets missing? Preserve speech by trying an already-installed local phone voice.
-            malePiperFailed = true;
-            if (configurePhoneMaleFallback()) {
-                voiceStatus = "Bundled male voice is missing. Using the phone's installed offline voice instead.";
-            } else {
-                voiceStatus = "Bundled male voice is missing and no suitable installed offline phone voice is available.";
-            }
-            return;
-        }
-
-        // FEMALE MODE: intentionally preserve the original AISight Android TTS path.
-        // This restores the phone's previous default female timbre and pitch.
-        if (!ready || tts == null) {
-            voiceStatus = "The phone's TTS engine is not ready.";
-            return;
-        }
-
+        if (!ready) return;
         boolean fil = settings.filipino;
         Locale wanted = fil ? new Locale("fil", "PH") : Locale.US;
         int result = tts.setLanguage(wanted);
         if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
             tts.setLanguage(Locale.US);
             listener.onLanguageMissing(fil);
-            wanted = Locale.US;
         }
-        tts.setPitch(1.07f);
-        tts.setSpeechRate(speechRate());
-        pickVoice(wanted.getLanguage(), true);
-        phoneVoiceReady = true;
-        voiceStatus = "Using the original phone text-to-speech voice.";
+        boolean female = !"male".equals(settings.gender);
+        float rate = "slow".equals(settings.speed) ? 0.78f : "fast".equals(settings.speed) ? 1.2f : 1.0f;
+        tts.setSpeechRate(rate);
+
+        boolean realVoice = pickVoice(female);
+        // Shifting the pitch of a voice of the WRONG gender is what made "male" sound bad. So: if we found (or the user
+        // chose) a real voice, leave its pitch alone; only fall back to a small shift when nothing better exists.
+        tts.setPitch(realVoice ? 1.0f : (female ? 1.05f : 0.86f));
     }
 
-    String getVoiceStatus() { return voiceStatus; }
+    /** A voice the phone can use right now (offline, right language). */
+    static final class VoiceInfo {
+        final String name;     // the engine's id, e.g. "en-us-x-iom-local"
+        final String label;    // what the user sees
+        VoiceInfo(String name, String label) { this.name = name; this.label = label; }
+    }
 
-    /** Original AISight voice selection: only override the engine default when its name marks gender. */
-    private void pickVoice(String language, boolean female) {
+    private boolean languageMatches(Voice v) {
+        String lang = v.getLocale().getLanguage();
+        return settings.filipino ? ("fil".equals(lang) || "tl".equals(lang)) : "en".equals(lang);
+    }
+
+    /** Offline voices for the current language, best quality first. */
+    private List<Voice> usableVoices() {
+        List<Voice> usable = new ArrayList<>();
         try {
-            Set<Voice> voices = tts.getVoices();
-            if (voices == null) return;
-            Voice best = null;
-            for (Voice voice : voices) {
-                if (voice.getLocale() == null || !language.equals(voice.getLocale().getLanguage())
-                        || voice.isNetworkConnectionRequired()) continue;
-                String name = voice.getName() == null ? "" : voice.getName().toLowerCase(Locale.US);
-                boolean nameFemale = name.contains("female") || name.contains("-f-") || name.contains("#female");
-                boolean nameMale = !nameFemale && (name.contains("male") || name.contains("-m-") || name.contains("#male"));
-                if ((female && nameFemale) || (!female && nameMale)) {
-                    best = voice;
-                    break;
-                }
-            }
-            if (best != null) tts.setVoice(best);
+            Set<Voice> all = tts.getVoices();
+            if (all == null) return usable;
+            for (Voice v : all) if (languageMatches(v) && !v.isNetworkConnectionRequired()) usable.add(v);
         } catch (RuntimeException ignored) {
-            // Keep the Android engine's selected default voice, like the original build.
+            // some engines throw from getVoices()
         }
+        Collections.sort(usable, (a, b) -> a.getQuality() != b.getQuality()
+                ? b.getQuality() - a.getQuality() : a.getName().compareTo(b.getName()));
+        return usable;
     }
 
-    /** Offline-only fallback for Male mode if Piper cannot synthesize or play audio. */
-    private boolean configurePhoneMaleFallback() {
-        phoneVoiceReady = false;
-        if (!ready || tts == null) return false;
+    /** For the "Choose a voice" list. Names of the real voices are opaque codes, so they're numbered; the user previews. */
+    List<VoiceInfo> listVoices() {
+        List<VoiceInfo> out = new ArrayList<>();
+        if (!ready) return out;
+        int n = 0;
+        for (Voice v : usableVoices()) {
+            n++;
+            String hint = guessGender(v);
+            String label = "Voice " + n + "  ·  " + v.getLocale().getDisplayName()
+                    + (v.getQuality() >= Voice.QUALITY_HIGH ? "  ·  high quality" : "")
+                    + (hint.isEmpty() ? "" : "  ·  " + hint);
+            out.add(new VoiceInfo(v.getName(), label));
+        }
+        return out;
+    }
+
+    /** "female" / "male" if the engine's own name says so, else "" (most Google voices are just codes). */
+    private static String guessGender(Voice v) {
+        String name = v.getName().toLowerCase(Locale.US);
+        if (name.contains("female") || name.contains("-f-") || name.contains("#female")) return "female";
+        if (name.contains("male") || name.contains("-m-") || name.contains("#male")) return "male";
+        return "";
+    }
+
+    /** @return true when a real voice was selected (chosen by the user, or matched by name), so pitch can stay natural. */
+    private boolean pickVoice(boolean female) {
         try {
-            boolean fil = settings.filipino;
-            Locale wanted = fil ? new Locale("fil", "PH") : Locale.US;
-            int result = tts.setLanguage(wanted);
-            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                if (fil) listener.onLanguageMissing(true);
-                wanted = Locale.US;
-                result = tts.setLanguage(wanted);
+            List<Voice> usable = usableVoices();
+            String chosen = settings.voiceName;
+            if (!chosen.isEmpty()) {
+                for (Voice v : usable) if (v.getName().equals(chosen)) { tts.setVoice(v); return true; }
             }
-            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) return false;
-
-            Set<Voice> voices = tts.getVoices();
-            Voice male = null;
-            Voice fallback = null;
-            int fallbackScore = Integer.MIN_VALUE;
-            if (voices != null) {
-                for (Voice voice : voices) {
-                    Locale locale = voice.getLocale();
-                    if (locale == null || !sameLanguage(wanted, locale) || voice.isNetworkConnectionRequired()) continue;
-                    Set<String> features = voice.getFeatures();
-                    if (features != null && features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) continue;
-                    String name = voice.getName() == null ? "" : voice.getName().toLowerCase(Locale.US);
-                    int marker = genderMarker(name);
-                    if (marker == 1) { male = voice; break; }
-                    int score = 0;
-                    if (wanted.getCountry().equalsIgnoreCase(locale.getCountry())) score += 20;
-                    if (voice.getQuality() == Voice.QUALITY_HIGH) score += 5;
-                    if (score > fallbackScore) { fallback = voice; fallbackScore = score; }
-                }
+            for (Voice v : usable) {                            // automatic: best voice that says it is the right gender
+                String g = guessGender(v);
+                if (g.equals(female ? "female" : "male")) { tts.setVoice(v); return true; }
             }
-            Voice chosen = male != null ? male : fallback;
-            if (chosen != null && tts.setVoice(chosen) != TextToSpeech.SUCCESS) return false;
-            if (chosen == null) return false;
-
-            tts.setSpeechRate(speechRate());
-            tts.setPitch(male != null ? 1.0f : 0.92f);
-            phoneVoiceReady = true;
-            voiceStatus = male != null
-                    ? "Using the phone's installed offline male voice as fallback."
-                    : "Using an installed offline phone voice with a lower pitch as fallback; this is not a separate male speaker.";
-            return true;
-        } catch (RuntimeException ex) {
-            phoneVoiceReady = false;
-            return false;
+        } catch (RuntimeException ignored) {
+            // fall through to the default voice
         }
+        return false;
     }
 
-    private boolean sameLanguage(Locale a, Locale b) {
-        return normalizedLanguage(a.getLanguage()).equals(normalizedLanguage(b.getLanguage()));
-    }
-
-    private String normalizedLanguage(String language) {
-        if ("fil".equalsIgnoreCase(language) || "tl".equalsIgnoreCase(language)) return "fil";
-        return language == null ? "" : language.toLowerCase(Locale.US);
-    }
-
-    private int genderMarker(String name) {
-        if (name.contains("female") || name.contains("#f") || name.contains("_f_")) return -1;
-        if (name.contains("male") || name.contains("#m") || name.contains("_m_")) return 1;
-        return 0;
-    }
-
-    private boolean isMale() { return "male".equalsIgnoreCase(settings.gender); }
-    private float speechRate() {
-        return "slow".equals(settings.speed) ? 0.78f : "fast".equals(settings.speed) ? 1.2f : 1.0f;
-    }
     private float volumeValue() {
         switch (settings.volume) {
             case "low": return 0.45f;
@@ -234,112 +156,25 @@ final class SpeechOutput {
         }
     }
 
+    /** Routine announcement: dropped if the phone is already talking. @return false if it was dropped. */
     boolean say(String text) {
-        if (text == null || text.trim().isEmpty()) return false;
-        if (isMale() && !malePiperFailed) {
-            synchronized (maleLock) {
-                if (maleActive != null || !malePending.isEmpty()) return false;
-                startMaleLocked(new MaleRequest(text, false, settings.filipino));
-                return true;
-            }
-        }
-        if (!ready || !phoneVoiceReady) return false;
+        if (!ready || text == null || text.isEmpty()) return false;
         purgeStale();
         if (!live.isEmpty()) return false;
-        speakPhone(text, TextToSpeech.QUEUE_ADD, false);
+        speak(text, TextToSpeech.QUEUE_ADD, false);
         return true;
     }
 
+    /** Important: interrupts routine speech, waits behind other priority speech. */
     void sayPriority(String text) {
-        if (text == null || text.trim().isEmpty()) return;
-        if (isMale() && !malePiperFailed) {
-            synchronized (maleLock) {
-                if (maleActive != null && !maleActive.priority) {
-                    piper.stop();
-                    maleActive = null;
-                }
-                if (malePending.size() < 12) malePending.addLast(new MaleRequest(text, true, settings.filipino));
-                startNextMaleLocked();
-            }
-            return;
-        }
-        if (!ready || !phoneVoiceReady) return;
+        if (!ready || text == null || text.isEmpty()) return;
         purgeStale();
         boolean priorityBusy = false;
-        for (long[] value : live.values()) if (value[1] == 1) { priorityBusy = true; break; }
-        speakPhone(text, priorityBusy ? TextToSpeech.QUEUE_ADD : TextToSpeech.QUEUE_FLUSH, true);
+        for (long[] v : live.values()) if (v[1] == 1) { priorityBusy = true; break; }
+        speak(text, priorityBusy ? TextToSpeech.QUEUE_ADD : TextToSpeech.QUEUE_FLUSH, true);
     }
 
-    private void startNextMaleLocked() {
-        if (maleActive != null || malePending.isEmpty()) return;
-        MaleRequest next = malePending.removeFirst();
-        if (malePiperFailed) {
-            if (ready && phoneVoiceReady) {
-                speakPhone(next.text, TextToSpeech.QUEUE_ADD, next.priority);
-            } else {
-                listener.onVoiceError("No offline male speech engine is available for the queued announcement.");
-            }
-            startNextMaleLocked();
-            return;
-        }
-        startMaleLocked(next);
-    }
-
-    private void startMaleLocked(MaleRequest request) {
-        maleActive = request;
-        if (!piper.isAvailable(request.filipino)) {
-            maleActive = null;
-            malePiperFailed = true;
-            if (configurePhoneMaleFallback()) {
-                voiceStatus = "Bundled offline male voice is unavailable; using the phone's offline TTS fallback.";
-                speakPhone(request.text, request.priority ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, request.priority);
-            } else {
-                voiceStatus = "The bundled offline male voice is unavailable, and no local phone voice could be activated.";
-                listener.onVoiceError(voiceStatus);
-            }
-            startNextMaleLocked();
-            return;
-        }
-
-        piper.speak(request.text, request.filipino, speechRate(), volumeValue(), error -> {
-            synchronized (maleLock) {
-                if (maleActive != request) return;
-                maleActive = null;
-                if (error != null && !error.isEmpty()) {
-                    // Do not leave the user with silence. Try a locally installed voice only;
-                    // network-required voices are filtered out in configurePhoneMaleFallback().
-                    malePiperFailed = true;
-                    if (configurePhoneMaleFallback()) {
-                        voiceStatus = "Piper could not play the bundled voice (" + error
-                                + "). Switched to the phone's offline TTS fallback.";
-                        listener.onVoiceError("Bundled male voice failed. Using an installed offline phone voice instead.");
-                        speakPhone(request.text,
-                                request.priority ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
-                                request.priority);
-                    } else {
-                        voiceStatus = "Offline male voice failed: " + error
-                                + ". No installed offline phone voice is available as fallback.";
-                        listener.onVoiceError(voiceStatus);
-                    }
-                } else {
-                    voiceStatus = request.filipino
-                            ? "Bundled offline male Filipino voice played successfully."
-                            : "Bundled offline male English voice played successfully.";
-                }
-                startNextMaleLocked();
-            }
-        });
-    }
-
-    private void stopMaleQueue() {
-        synchronized (maleLock) {
-            malePending.clear();
-            maleActive = null;
-            piper.stop();
-        }
-    }
-
-    private void speakPhone(String text, int mode, boolean priority) {
+    private void speak(String text, int mode, boolean priority) {
         String id = (priority ? "p-" : "a-") + counter.incrementAndGet();
         live.put(id, new long[]{SystemClock.elapsedRealtime(), priority ? 1 : 0});
         Bundle params = new Bundle();
@@ -348,25 +183,22 @@ final class SpeechOutput {
     }
 
     private void finish(String id) { if (id != null) live.remove(id); }
+
+    /** If an engine never reports completion, don't stay silent forever. */
     private void purgeStale() {
         long now = SystemClock.elapsedRealtime();
         List<String> stale = new ArrayList<>();
-        for (Map.Entry<String, long[]> entry : live.entrySet()) {
-            if (now - entry.getValue()[0] > 20_000) stale.add(entry.getKey());
-        }
-        for (String key : stale) live.remove(key);
+        for (Map.Entry<String, long[]> e : live.entrySet()) if (now - e.getValue()[0] > 20_000) stale.add(e.getKey());
+        for (String k : stale) live.remove(k);
     }
 
     void stopAll() {
-        if (ready && tts != null) tts.stop();
+        if (ready) tts.stop();
         live.clear();
-        stopMaleQueue();
     }
 
     void shutdown() {
         ready = false;
-        stopMaleQueue();
-        piper.close();
         if (tts != null) {
             tts.stop();
             tts.shutdown();

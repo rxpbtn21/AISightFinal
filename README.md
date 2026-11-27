@@ -42,7 +42,9 @@ a one-tap SILENCE button on alarms, first-run permission screen that explains wh
 of a dialog), a "what can I say?" screen, wearable mode (black screen, long-press to exit, volume buttons as shortcuts),
 edge-to-edge layout, TalkBack labels. The phone's real battery level replaces the old time estimate.
 
-**Voice.** The recognizer now only knows the command words (like the Pi build), so it is far more accurate.
+**Choosing the speaking voice.** Settings > Voice > *Choose a specific voice* lists the voices installed on your phone; tapping one speaks a sample, and your pick is remembered. *Get more voices* opens the phone's Text-to-speech settings, where Google's engine offers several more English voices. If you don't pick one, *Male / Female* chooses automatically, and only falls back to a small pitch change when the phone has no matching voice (shifting the pitch of a voice of the wrong gender is what made the old "male" sound bad).
+
+**Voice commands.** The recognizer now only knows the command words (like the Pi build), so it is far more accurate.
 New: `repeat`, `help`, `wearable mode` / `show screen`.
 
 ## Voice commands
@@ -55,6 +57,7 @@ Say **"eyesight"** first. Full list is in the app (Settings > What can I say?).
 | stop / pause / quiet | go quiet |
 | pause person five minutes / resume person | silence one class (1-5 minutes) |
 | read text | read what the camera sees |
+| flashlight on / flashlight off (also: flash on, flash off, torch) | phone flashlight; also helps the camera in the dark |
 | record ten seconds | video to Movies/AISight (5, 10, 30, 60 s or one minute); `stop recording` |
 | repeat / say again | hear the last announcement |
 | default / advance / navigation mode | announcement style |
@@ -73,7 +76,7 @@ timeouts. `Lexicon.java` holds the classes, priority tiers and the Filipino word
 
 ## Tests
 
-The announcement, voice-command and camera-health logic is plain Java with 39 unit tests, including a replay of the
+The announcement, voice-command and camera-health logic is plain Java with 40 unit tests, including a replay of the
 camera-spam scenario. CI runs them (non-blocking). Locally: `gradle testDebugUnitTest`.
 
 ## Icons
@@ -88,14 +91,5 @@ logo would be better: replace the file and run the script again.
 * Recording needs the phone to run camera preview + analysis + video together; on phones that can't, the app says so.
 * Wearable mode keeps the screen on at minimum brightness; Android doesn't allow camera access with the screen locked
   unless the app runs as a foreground service (a good next step).
+* The flashlight goes through CameraX (the normal torch API doesn't work while the camera is open). It turns off when you leave the app and isn't remembered, so it can't be left on in your pocket by accident.
 * Navigation mode is experimental, as on the Pi.
-
-## Offline male voices (updated in 2.1.1)
-
-Male mode prefers two bundled Piper neural voices: English (US) `en_US-mike-medium` and a Filipino/Tagalog `tl_PH` voice. The matching model is selected from the Language setting. Both model weights and the phonemizer data are downloaded during GitHub Actions and embedded in the APK; AISight does not download voices at runtime and does not require internet access to speak.
-
-The voices are language-specific models, not one bilingual model, so the English and Tagalog voices may not sound exactly like the same speaker. The Filipino voice is new and experimental; its model card reports that it uses the Indonesian eSpeak phonemizer and that mixed Tagalog-English pronunciation may vary. Its male-sounding classification is inferred from sample pitch rather than stated as a guaranteed speaker-gender label. Read `THIRD_PARTY_NOTICES.md` before redistributing: the Filipino model is CC BY-NC-SA 4.0 (non-commercial), and the Android Piper runtime is GPL-3.0-or-later.
-
-Female mode preserves the original AISight phone-TTS selection and pitch behaviour (the voice and offline availability depend on the phone's configured TTS engine). No cloud TTS service or runtime voice download is added. If bundled Piper playback fails, Male mode reports the reason and tries an already-installed offline phone voice; it never deliberately selects a network-required fallback voice. The bundled Piper runtime requires Android 8.0 (API 26) or newer, so the app's minimum Android version is now 8.0.
-
-The GitHub Actions workflow clones the Piper Android runtime, builds its native dependencies, stages English and Indonesian eSpeak dictionaries, and downloads the two voice models on each clean build. Local Android Studio builds need the same generated `vendor/piper-kotlin/`, `third-party/`, and `app/src/main/assets/piper/` content; running the GitHub Actions workflow is the easiest way to produce the complete APK.

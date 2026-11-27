@@ -1,6 +1,7 @@
 package com.example.aisightmobile;
 
 import android.Manifest;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -36,6 +37,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -67,7 +69,8 @@ public final class MainActivity extends ComponentActivity {
     private TextView chipCamera, chipAi, chipVoice, bannerCamera, alarmText, navChip, loadingText;
     private TextView nowLabel, nowText, nowMeta, btnPrimaryText, btnRecordText, btnAllow, btnOpenSettings, permText;
     private TextView wearableText, helpText;
-    private ImageView btnPrimaryIcon;
+    private ImageView btnPrimaryIcon, btnFlash;
+    private boolean flashAvailable, flashOn;
 
     // ---- state --------------------------------------------------------------------------------------------------
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -197,6 +200,7 @@ public final class MainActivity extends ComponentActivity {
         nowMeta = findViewById(R.id.now_meta);
         btnPrimary = findViewById(R.id.btn_primary);
         btnPrimaryIcon = findViewById(R.id.btn_primary_icon);
+        btnFlash = findViewById(R.id.btn_flash);
         btnPrimaryText = findViewById(R.id.btn_primary_text);
         btnRecordText = findViewById(R.id.btn_record_text);
         settingsLayer = findViewById(R.id.settings_layer);
@@ -252,6 +256,8 @@ public final class MainActivity extends ComponentActivity {
         findViewById(R.id.btn_wearable).setOnClickListener(v -> setWearable(true, true));
         findViewById(R.id.btn_settings).setOnClickListener(v -> openSettings());
         findViewById(R.id.btn_silence).setOnClickListener(v -> silenceAlarm());
+        btnFlash.setOnClickListener(v -> setFlashlight(!flashOn, false));
+        camera.setTorchListener((available, on) -> { flashAvailable = available; flashOn = on; refreshFlash(); });
         findViewById(R.id.btn_settings_close).setOnClickListener(v -> closeSheet(settingsLayer));
         findViewById(R.id.settings_scrim).setOnClickListener(v -> closeSheet(settingsLayer));
         findViewById(R.id.btn_help_close).setOnClickListener(v -> closeSheet(helpLayer));
@@ -297,10 +303,10 @@ public final class MainActivity extends ComponentActivity {
         if (welcomed || !speech.isReady() || !hasCamera) return;
         welcomed = true;
         if (settings.armed) {
-            speech.sayPriority("AISight is online.");
+            speech.sayPriority("AISight is ready.");
             firstStartSpoken = true;
         } else {
-            speech.sayPriority("Application is now active. Say start, turn on, begin, or launch, to begin.");
+            speech.sayPriority("AISight is active. Say eyesight start, turn on, begin, or launch, to begin.");
         }
     }
 
@@ -315,9 +321,6 @@ public final class MainActivity extends ComponentActivity {
                 toast(filipino ? "No Filipino voice on this phone: using English. See Settings."
                         : "No English voice found on this phone.");
             });
-        }
-        @Override public void onVoiceError(String message) {
-            runOnUiThread(() -> toast(message));
         }
     };
 
@@ -414,9 +417,6 @@ public final class MainActivity extends ComponentActivity {
     private final SettingsSheet.Host settingsHost = new SettingsSheet.Host() {
         @Override public void onSettingChanged(boolean speechChanged) {
             if (speechChanged) speech.configure();
-            settingsSheet.setNotices(failureNotice(), filipinoVoiceMissing,
-                    speech == null ? null : speech.getVoiceStatus());
-            settingsSheet.rebuild();
             planner.unmarkSpoken();
             refreshAll();
         }
@@ -430,12 +430,20 @@ public final class MainActivity extends ComponentActivity {
                 toast("Open your phone's Text-to-speech settings to install a Filipino voice.");
             }
         }
-        @Override public void onPreviewVoice() {
-            speech.sayPriority(settings.filipino
-                    ? "Ito ang pagsubok ng boses ng AISight."
-                    : "This is the AISight voice preview.");
-        }
         @Override public void onWearableToggled(boolean on) { closeSheet(settingsLayer); setWearable(on, true); }
+        @Override public void onFlashlight(boolean on) { setFlashlight(on, false); }
+        @Override public void onPickVoice() { showVoicePicker(); }
+        @Override public void onMoreVoices() {
+            try {
+                startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
+            } catch (RuntimeException ex) {
+                try {
+                    startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
+                } catch (RuntimeException ex2) {
+                    toast("Open Settings, then Accessibility, then Text-to-speech output.");
+                }
+            }
+        }
     };
 
     // ==============================================================================================================
@@ -491,6 +499,9 @@ public final class MainActivity extends ComponentActivity {
                 if (recorder.isBusy()) { recorder.stop(); say("Stopping the recording."); } else say("Not recording.");
                 break;
             case READ_TEXT: readText(); break;
+            case FLASHLIGHT:
+                setFlashlight("toggle".equals(c.arg) ? !flashOn : "on".equals(c.arg), true);
+                break;
             case PAUSE_CLASS:
                 planner.pauseClass(c.arg, SystemClock.elapsedRealtime() + c.n * 60_000L);
                 say("Pausing " + Lexicon.spokenLabel(c.arg, false) + " for " + c.n + (c.n == 1 ? " minute." : " minutes."));
@@ -516,6 +527,7 @@ public final class MainActivity extends ComponentActivity {
                 break;
             case GENDER:
                 settings.gender = c.arg;
+                settings.voiceName = "";
                 settings.save();
                 speech.configure();
                 say("Switching to " + c.arg + " voice.");
@@ -547,7 +559,7 @@ public final class MainActivity extends ComponentActivity {
             case SHUTDOWN:
                 awaitingShutdown = true;
                 shutdownDeadline = SystemClock.elapsedRealtime() + 15_000;
-                say("Are you sure you want to close the app? Say yes, or no.");
+                say("Close AISight? Say eyesight yes, or eyesight no.");
                 break;
             case YES:
                 awaitingShutdown = false;
@@ -575,13 +587,28 @@ public final class MainActivity extends ComponentActivity {
             if (on) {
                 if (!firstStartSpoken) {
                     firstStartSpoken = true;
-                    say("AISight is now activated. Always say eyesight first, then a command, any time.");
+                    say("AISight is ready. Say eyesight, then a command, any time.");
                 } else say("Resuming.");
             } else {
-                say("Going quiet. Say start to resume.");
+                say("Going quiet. Say eyesight start to resume.");
             }
         }
         refreshAll();
+    }
+
+    private void setFlashlight(boolean on, boolean speak) {
+        if (!camera.hasFlash()) {
+            if (speak || on) say("This phone has no flashlight, or the camera isn't ready yet.");
+            return;
+        }
+        camera.setTorch(on);
+        if (speak) say(on ? "Flashlight on." : "Flashlight off.");
+    }
+
+    private void refreshFlash() {
+        btnFlash.setVisibility(flashAvailable ? View.VISIBLE : View.GONE);
+        btnFlash.setColorFilter(ContextCompat.getColor(this, flashOn ? R.color.cream : R.color.text_dim));
+        btnFlash.setContentDescription(flashOn ? "Flashlight is on. Tap to turn off." : "Flashlight is off. Tap to turn on.");
     }
 
     private void readText() {
@@ -603,8 +630,8 @@ public final class MainActivity extends ComponentActivity {
         runOnUiThread(() -> {
             showAlarmBanner(true, "Fall detected");
             speech.sayPriority(settings.filipino
-                    ? "Nahulog ka ba? Sabihin ang alarm stop para patahimikin."
-                    : "Fall detected. Are you okay? Say alarm stop to silence this.");
+                    ? "Nahulog ka ba? Sabihin ang eyesight alarm stop para patahimikin."
+                    : "Fall detected. Are you okay? Say eyesight alarm stop to silence this.");
             ui.removeCallbacks(startFallAlarm);
             ui.postDelayed(startFallAlarm, 4500);     // the spoken question first, THEN the alarm (like the Pi build)
         });
@@ -633,7 +660,7 @@ public final class MainActivity extends ComponentActivity {
         if (on) controller.hide(WindowInsetsCompat.Type.systemBars()); else controller.show(WindowInsetsCompat.Type.systemBars());
         wearableText.setText("AISight is running\nPress and hold to show the screen");
         if (speak) {
-            say(on ? "Wearable mode. The screen is off. Say show screen to bring it back."
+            say(on ? "Wearable mode. The screen is off. Say eyesight show screen to bring it back."
                     : "Screen on.");
         }
     }
@@ -662,9 +689,38 @@ public final class MainActivity extends ComponentActivity {
         return super.onKeyUp(keyCode, event);
     }
 
+    /** Lists the voices installed on THIS phone; tapping one speaks a sample so you can hear it before keeping it. */
+    private void showVoicePicker() {
+        final List<SpeechOutput.VoiceInfo> voices = speech.listVoices();
+        if (voices.isEmpty()) {
+            toast("No offline voices found. Tap \"Get more voices\".");
+            return;
+        }
+        final String[] labels = new String[voices.size() + 1];
+        labels[0] = "Automatic (follows the Male / Female setting)";
+        int checked = 0;
+        for (int i = 0; i < voices.size(); i++) {
+            labels[i + 1] = voices.get(i).label;
+            if (voices.get(i).name.equals(settings.voiceName)) checked = i + 1;
+        }
+        final String sample = settings.filipino ? "Magandang araw. Ito ang boses ng AISight. Tao, harap, dalawang metro."
+                : "Hello, this is AISight. Person, straight ahead, two meters.";
+        new AlertDialog.Builder(this)
+                .setTitle("Choose a voice")
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    settings.voiceName = which == 0 ? "" : voices.get(which - 1).name;
+                    settings.save();
+                    speech.configure();
+                    speech.sayPriority(sample);
+                })
+                .setPositiveButton("Done", (dialog, which) -> openSettings())
+                .show();
+    }
+
     // ---- sheets -------------------------------------------------------------------------------------------------
     private void openSettings() {
-        settingsSheet.setNotices(failureNotice(), filipinoVoiceMissing, speech == null ? null : speech.getVoiceStatus());
+        settingsSheet.setNotices(failureNotice(), filipinoVoiceMissing);
+        settingsSheet.setFlash(camera.hasFlash(), camera.isTorchOn());
         settingsSheet.rebuild();
         openSheet(settingsLayer);
     }
@@ -708,7 +764,7 @@ public final class MainActivity extends ComponentActivity {
             loadingPanel.setVisibility(View.VISIBLE);
             loadingText.setText(yoloState == AnalysisPipeline.ModelState.FAILED
                     ? "The AI couldn't load\n" + modelDetail + "\nTap to try again"
-                    : "Getting the AI online...\nThe first launch takes a little longer");
+                    : "Getting the AI ready...\nThe first launch takes a little longer");
         }
     }
 
@@ -748,7 +804,7 @@ public final class MainActivity extends ComponentActivity {
         // camera
         if (!hasCamera) setChip(chipCamera, "Camera off", R.color.danger, cameraDetail());
         else switch (health.state()) {
-            case HEALTHY: setChip(chipCamera, "Camera online", R.color.ok, cameraDetail()); break;
+            case HEALTHY: setChip(chipCamera, "Camera ready", R.color.ok, cameraDetail()); break;
             case FAULT: setChip(chipCamera, "Camera lost", R.color.danger, cameraDetail()); break;
             default: setChip(chipCamera, "Camera starting", R.color.warn, cameraDetail());
         }
@@ -758,7 +814,7 @@ public final class MainActivity extends ComponentActivity {
         else if (depthState == AnalysisPipeline.ModelState.FAILED || !lastDepthOk && depthState == AnalysisPipeline.ModelState.READY)
             setChip(chipAi, "No distance", R.color.warn, aiDetail());
         else if (pipeline.averageMillis() > 1500) setChip(chipAi, "AI slow", R.color.warn, aiDetail());
-        else setChip(chipAi, "AI online", R.color.ok, aiDetail());
+        else setChip(chipAi, "AI ready", R.color.ok, aiDetail());
         // voice
         if (!hasMic) setChip(chipVoice, "Voice off", R.color.danger, voiceDetail());
         else if (micFaulted) setChip(chipVoice, "Mic lost", R.color.danger, voiceDetail());
@@ -779,6 +835,7 @@ public final class MainActivity extends ComponentActivity {
             + "•  resume person\n      bring it back\n\n"
             + "LOOK\n"
             + "•  read text\n      read what the camera sees\n"
+            + "•  flashlight on  /  flashlight off\n      also: flash on, flash off, torch. Helps the camera in the dark\n"
             + "•  record ten seconds\n      also five, thirty, sixty seconds, or one minute\n"
             + "•  stop recording\n"
             + "•  repeat   or   say again\n      hear the last announcement\n\n"

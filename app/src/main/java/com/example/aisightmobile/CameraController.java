@@ -9,6 +9,7 @@ import androidx.camera.core.CameraState;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.core.Preview;
+import androidx.camera.core.TorchState;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.view.PreviewView;
 import androidx.core.content.ContextCompat;
@@ -47,6 +48,15 @@ final class CameraController {
     private final Observer<CameraState> stateObserver = this::onCameraState;
     private boolean requested;
 
+    // flashlight: CameraX owns the camera, so the torch must go through CameraX (the normal phone torch API fails or is
+    // switched off while the camera is open). `desiredTorch` is re-applied after every rebind.
+    interface TorchListener { void onTorchChanged(boolean available, boolean on); }
+    private TorchListener torchListener;
+    private Camera boundCamera;
+    private boolean desiredTorch;
+    private LiveData<Integer> observedTorch;
+    private final Observer<Integer> torchObserver = state -> notifyTorch();
+
     CameraController(Context context, LifecycleOwner owner, PreviewView previewView, CameraHealth health,
                      VideoRecorder recorder, FrameSink sink) {
         this.context = context.getApplicationContext();
@@ -55,6 +65,39 @@ final class CameraController {
         this.health = health;
         this.recorder = recorder;
         this.sink = sink;
+    }
+
+    void setTorchListener(TorchListener listener) { torchListener = listener; }
+
+    boolean hasFlash() { return boundCamera != null && boundCamera.getCameraInfo().hasFlashUnit(); }
+
+    boolean isTorchOn() {
+        if (boundCamera == null) return false;
+        Integer state = boundCamera.getCameraInfo().getTorchState().getValue();
+        return state != null && state == TorchState.ON;
+    }
+
+    void setTorch(boolean on) {
+        desiredTorch = on;
+        applyTorch();
+    }
+
+    private void applyTorch() {
+        if (boundCamera != null && boundCamera.getCameraInfo().hasFlashUnit()) {
+            boundCamera.getCameraControl().enableTorch(desiredTorch);
+        }
+        notifyTorch();
+    }
+
+    private void notifyTorch() {
+        if (torchListener != null) torchListener.onTorchChanged(hasFlash(), isTorchOn());
+    }
+
+    private void detachTorchObserver() {
+        if (observedTorch != null) {
+            observedTorch.removeObserver(torchObserver);
+            observedTorch = null;
+        }
     }
 
     /** (Re)binds the camera. Safe to call repeatedly; main thread only. */
@@ -76,7 +119,11 @@ final class CameraController {
         requested = false;
         recorder.setBound(false);
         detachStateObserver();
+        detachTorchObserver();
+        desiredTorch = false;               // leaving the app turns the light off, and it stays off when you come back
+        boundCamera = null;
         if (provider != null) provider.unbindAll();
+        notifyTorch();
     }
 
     private void bindUseCases() {
@@ -111,6 +158,12 @@ final class CameraController {
 
         observedState = camera.getCameraInfo().getCameraState();
         observedState.observe(owner, stateObserver);
+
+        boundCamera = camera;
+        detachTorchObserver();
+        observedTorch = camera.getCameraInfo().getTorchState();
+        observedTorch.observe(owner, torchObserver);
+        applyTorch();                       // a health-driven rebind must not switch the light off
     }
 
     private void detachStateObserver() {

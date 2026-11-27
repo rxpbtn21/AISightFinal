@@ -20,7 +20,9 @@ final class SettingsSheet {
         void onTestAlarm();
         void onRetryModels();
         void onInstallVoice();
-        void onPreviewVoice();
+        void onPickVoice();
+        void onMoreVoices();
+        void onFlashlight(boolean on);
         void onWearableToggled(boolean on);
     }
 
@@ -34,7 +36,7 @@ final class SettingsSheet {
     private final float density;
     private String aiProblem = null;
     private boolean filipinoVoiceMissing = false;
-    private String voiceStatus = null;
+    private boolean flashAvailable = false, flashOn = false;
 
     SettingsSheet(Context ctx, LinearLayout body, AppSettings settings, Host host) {
         this.ctx = ctx;
@@ -44,11 +46,12 @@ final class SettingsSheet {
         this.density = ctx.getResources().getDisplayMetrics().density;
     }
 
-    void setNotices(String aiProblemOrNull, boolean filipinoMissing, String currentVoiceStatus) {
+    void setNotices(String aiProblemOrNull, boolean filipinoMissing) {
         this.aiProblem = aiProblemOrNull;
         this.filipinoVoiceMissing = filipinoMissing;
-        this.voiceStatus = currentVoiceStatus;
     }
+
+    void setFlash(boolean available, boolean on) { flashAvailable = available; flashOn = on; }
 
     private int dp(float v) { return Math.round(v * density); }
     private int color(int res) { return ContextCompat.getColor(ctx, res); }
@@ -78,19 +81,20 @@ final class SettingsSheet {
             s.filipino = i == 1;
             changed(true);
         });
-        if (filipinoVoiceMissing && s.filipino && !"male".equals(s.gender)) {
+        if (filipinoVoiceMissing && s.filipino) {
             notice("Your phone has no Filipino voice installed, so English is used for now.");
             button("Install the Filipino voice", host::onInstallVoice);
         }
 
         section("Voice");
-        choice("Voice", new String[]{"Female (phone)", "Male (AISight)"}, "male".equals(s.gender) ? 1 : 0, i -> {
+        choice("Voice", new String[]{"Female", "Male"}, "male".equals(s.gender) ? 1 : 0, i -> {
             s.gender = i == 1 ? "male" : "female";
             changed(true);
         });
-        hint("Male voice: bundled offline neural voices for English and Filipino. Female voice: the original phone TTS voice.");
-        if (voiceStatus != null && !voiceStatus.isEmpty()) hint(voiceStatus);
-        button("Preview selected voice", host::onPreviewVoice);
+        hint("Male / Female picks a matching voice automatically. If it still doesn't sound right, choose a specific voice "
+                + "and listen to each one: your phone may have better ones than the default.");
+        button(s.voiceName.isEmpty() ? "Choose a specific voice..." : "Voice chosen: tap to change...", host::onPickVoice);
+        button("Get more voices", host::onMoreVoices);
         choice("Speed", new String[]{"Slow", "Normal", "Fast"},
                 indexOf(new String[]{"slow", "normal", "fast"}, s.speed), i -> {
                     s.speed = new String[]{"slow", "normal", "fast"}[i];
@@ -114,6 +118,10 @@ final class SettingsSheet {
                 s.autoStart, on -> { s.autoStart = on; changed(false); });
         toggle("Fall detection", "Sounds an alarm after a fall. Say “eyesight alarm stop” to silence it.",
                 s.fallDetection, on -> { s.fallDetection = on; changed(false); });
+        if (flashAvailable) {
+            toggle("Flashlight", "Lights the scene so the camera sees better in the dark. Turns off when you leave the app.",
+                    flashOn, host::onFlashlight);
+        }
         toggle("Wearable mode", "Black screen to save battery. Camera and voice keep working.",
                 s.wearable, host::onWearableToggled);
         toggle("Volume buttons as shortcuts (wearable mode)", "Volume down: pause or resume. Volume up: repeat.",

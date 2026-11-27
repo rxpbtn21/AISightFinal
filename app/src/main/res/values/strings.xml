@@ -7,4 +7,5 @@
     <string name="cd_record">Record a video</string>
     <string name="cd_wearable">Wearable mode: black screen, keeps working</string>
     <string name="cd_silence">Silence the alarm</string>
+    <string name="cd_flash">Flashlight</string>
 </resources>

@@ -17,7 +17,7 @@ final class VoiceCommandParser {
     enum Type {
         WAKE_ONLY, UNKNOWN, START, QUIET, SHUTDOWN, YES, NO, ALARM_STOP, RECORD, RECORD_STOP, READ_TEXT,
         PAUSE_CLASS, RESUME_CLASS, BATTERY, LANGUAGE, MODE, GENDER, SPEED, VOLUME, MAX_OBJECTS,
-        REPEAT, WEARABLE, HELP
+        REPEAT, WEARABLE, HELP, FLASHLIGHT
     }
 
     static final class Command {
@@ -135,6 +135,12 @@ final class VoiceCommandParser {
             return any(w, "stop", "off", "silence", "quiet", "shut") ? Command.of(Type.ALARM_STOP) : Command.of(Type.UNKNOWN);
         }
 
+        if (any(w, "flashlight", "flash", "torch")) {
+            if (w.contains("off")) return Command.of(Type.FLASHLIGHT, "off");
+            if (w.contains("on")) return Command.of(Type.FLASHLIGHT, "on");
+            return Command.of(Type.FLASHLIGHT, "toggle");
+        }
+
         if (any(w, "record", "recording")) {
             if (w.contains("stop")) return Command.of(Type.RECORD_STOP);
             int[] r = parseRecordSeconds(c);
@@ -209,7 +215,8 @@ final class VoiceCommandParser {
             "navigation", "navigate", "advance", "advanced", "default", "basic", "mode", "switch", "to", "back",
             "male", "female", "voice", "fast", "slow", "normal", "speed", "volume", "high", "low", "medium",
             "object", "objects", "detection", "detections",
-            "start", "begin", "launch", "go", "repeat", "again", "help", "commands", "wearable", "screen", "show", "hide"};
+            "start", "begin", "launch", "go", "repeat", "again", "help", "commands", "wearable", "screen", "show", "hide",
+            "flashlight", "flash", "torch"};
 
     /** Words the recognizer is allowed to output (a small closed vocabulary is far more accurate). */
     static List<String> grammarWords() {
