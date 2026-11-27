@@ -303,10 +303,10 @@ public final class MainActivity extends ComponentActivity {
         if (welcomed || !speech.isReady() || !hasCamera) return;
         welcomed = true;
         if (settings.armed) {
-            speech.sayPriority("AISight is ready.");
+            speech.sayPriority("AISight is online.");
             firstStartSpoken = true;
         } else {
-            speech.sayPriority("AISight is active. Say eyesight start, turn on, begin, or launch, to begin.");
+            speech.sayPriority("Application is now active. Say start, turn on, begin, or launch, to begin.");
         }
     }
 
@@ -559,7 +559,7 @@ public final class MainActivity extends ComponentActivity {
             case SHUTDOWN:
                 awaitingShutdown = true;
                 shutdownDeadline = SystemClock.elapsedRealtime() + 15_000;
-                say("Close AISight? Say eyesight yes, or eyesight no.");
+                say("Are you sure you want to close the app? Say yes, or no.");
                 break;
             case YES:
                 awaitingShutdown = false;
@@ -587,7 +587,7 @@ public final class MainActivity extends ComponentActivity {
             if (on) {
                 if (!firstStartSpoken) {
                     firstStartSpoken = true;
-                    say("AISight is ready. Say eyesight, then a command, any time.");
+                    say("AISight is now activated. Always say eyesight first, then a command, any time.");
                 } else say("Resuming.");
             } else {
                 say("Going quiet. Say eyesight start to resume.");
@@ -598,7 +598,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void setFlashlight(boolean on, boolean speak) {
         if (!camera.hasFlash()) {
-            if (speak || on) say("This phone has no flashlight, or the camera isn't ready yet.");
+            if (speak || on) say("This phone has no flashlight, or the camera isn't online yet.");
             return;
         }
         camera.setTorch(on);
@@ -619,7 +619,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void startRecording(int seconds, boolean capped) {
         if (!recorder.isSupported()) { say("Recording isn't supported on this phone while the AI is running."); return; }
-        if (recorder.isBusy()) { say("Already recording."); return; }
+        if (recorder.isBusy()) { say("Recording in process."); return; }
         String words = seconds == 60 ? "one minute" : seconds + " seconds";
         if (recorder.start(seconds)) say((capped ? "The limit is one minute. " : "") + "Recording " + words + ".");
     }
@@ -764,7 +764,7 @@ public final class MainActivity extends ComponentActivity {
             loadingPanel.setVisibility(View.VISIBLE);
             loadingText.setText(yoloState == AnalysisPipeline.ModelState.FAILED
                     ? "The AI couldn't load\n" + modelDetail + "\nTap to try again"
-                    : "Getting the AI ready...\nThe first launch takes a little longer");
+                    : "Getting the AI online...\nThe first launch takes a little longer");
         }
     }
 
@@ -804,7 +804,7 @@ public final class MainActivity extends ComponentActivity {
         // camera
         if (!hasCamera) setChip(chipCamera, "Camera off", R.color.danger, cameraDetail());
         else switch (health.state()) {
-            case HEALTHY: setChip(chipCamera, "Camera ready", R.color.ok, cameraDetail()); break;
+            case HEALTHY: setChip(chipCamera, "Camera online", R.color.ok, cameraDetail()); break;
             case FAULT: setChip(chipCamera, "Camera lost", R.color.danger, cameraDetail()); break;
             default: setChip(chipCamera, "Camera starting", R.color.warn, cameraDetail());
         }
@@ -814,7 +814,7 @@ public final class MainActivity extends ComponentActivity {
         else if (depthState == AnalysisPipeline.ModelState.FAILED || !lastDepthOk && depthState == AnalysisPipeline.ModelState.READY)
             setChip(chipAi, "No distance", R.color.warn, aiDetail());
         else if (pipeline.averageMillis() > 1500) setChip(chipAi, "AI slow", R.color.warn, aiDetail());
-        else setChip(chipAi, "AI ready", R.color.ok, aiDetail());
+        else setChip(chipAi, "AI online", R.color.ok, aiDetail());
         // voice
         if (!hasMic) setChip(chipVoice, "Voice off", R.color.danger, voiceDetail());
         else if (micFaulted) setChip(chipVoice, "Mic lost", R.color.danger, voiceDetail());
